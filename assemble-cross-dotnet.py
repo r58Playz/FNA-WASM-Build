@@ -17,10 +17,6 @@ VARIANTS = (
 )
 
 
-def is_macos_arm64(header):
-    return header[:8] == struct.pack("<II", 0xFEEDFACF, 0x0100000C)
-
-
 def is_linux_arm64(header):
     # 64-bit little-endian ELF with e_machine EM_AARCH64.
     return (len(header) >= 20 and header[:4] == b"\x7fELF" and header[4] == 2 and header[5] == 1
@@ -29,7 +25,6 @@ def is_linux_arm64(header):
 
 # Host RID -> (description, executable header check).
 HOSTS = {
-    "osx-arm64": ("ARM64 Mach-O", is_macos_arm64),
     "linux-arm64": ("AArch64 ELF", is_linux_arm64),
 }
 

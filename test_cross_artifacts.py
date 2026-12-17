@@ -15,14 +15,10 @@ import zipfile
 spec = importlib.util.spec_from_file_location("assembler", Path(__file__).with_name("assemble-cross-dotnet.py"))
 assembler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(assembler)
-bundle_spec = importlib.util.spec_from_file_location("bundler", Path(__file__).with_name("bundle-macos-cross.py"))
-bundler = importlib.util.module_from_spec(bundle_spec)
-bundle_spec.loader.exec_module(bundler)
 
 
 # Per host: a minimal executable header and a versioned dependency with its symlink.
 HOST_FIXTURES = {
-    "osx-arm64": (struct.pack("<II", 0xFEEDFACF, 0x0100000C), "libtest.1.dylib", "libtest.dylib"),
     # ELF64, little-endian, version 1, ET_EXEC, EM_AARCH64.
     "linux-arm64": (b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HH", 2, 0xB7),
                     "libc++.so.1", "libc++.so"),
@@ -30,32 +26,6 @@ HOST_FIXTURES = {
 
 
 class CrossArtifacts(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "requires native macOS ARM64")
-    def test_transitive_dylibs_work_after_relocation(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            original = root / "original"
-            library = original / "lib"
-            binary = original / "bin"
-            library.mkdir(parents=True)
-            binary.mkdir()
-            (original / "answer.c").write_text("int answer(void) { return 42; }\n")
-            (original / "middle.c").write_text("extern int answer(void); int middle(void) { return answer(); }\n")
-            (original / "main.c").write_text("extern int middle(void); int main(void) { return middle() == 42 ? 0 : 1; }\n")
-            subprocess.run(["clang", "-dynamiclib", str(original / "answer.c"),
-                            "-Wl,-install_name,@rpath/libanswer.dylib", "-o", str(library / "libanswer.dylib")], check=True)
-            subprocess.run(["clang", "-dynamiclib", str(original / "middle.c"), f"-L{library}", "-lanswer",
-                            "-Wl,-install_name,@rpath/libmiddle.dylib", "-o", str(library / "libmiddle.dylib")], check=True)
-            subprocess.run(["clang", str(original / "main.c"), f"-L{library}", "-lmiddle",
-                            "-Wl,-rpath,@executable_path/../lib", "-o", str(binary / "smoke")], check=True)
-            destination = root / "cross"
-            bundler.bundle(binary / "smoke", destination)
-            original.rename(root / "moved-original")
-            subprocess.run(["env", "-u", "DYLD_LIBRARY_PATH", "-u", "DYLD_FALLBACK_LIBRARY_PATH",
-                            str(destination / "smoke")], check=True)
-            self.assertTrue((destination / "libanswer.dylib").is_file())
-            self.assertTrue((destination / "libmiddle.dylib").is_file())
-
     def test_variants_preserve_payload_and_replace_all_cross_files(self):
         for host_rid in assembler.HOSTS:
             with self.subTest(host=host_rid):
@@ -107,7 +77,7 @@ class CrossArtifacts(unittest.TestCase):
                                           if path.startswith("cross/") and not path.endswith("/")},
                                          {f"cross/{path.name}" for path in compiler.iterdir()})
                     # A compiler built for the other host is rejected.
-                    other = next(rid for rid in assembler.HOSTS if rid != host_rid)
+                    other = "osx-arm64"
                     with self.assertRaisesRegex(ValueError, "host_rid"):
                         assembler.assemble(source, compiler, destination, threads, other)
                     runtime["runtime_sha"] = "c" * 40

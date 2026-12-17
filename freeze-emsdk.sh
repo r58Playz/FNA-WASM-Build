@@ -19,11 +19,6 @@ fi
 
 RUNTIME_ROOT="$(cd "$RUNTIME_ROOT" && pwd)"
 
-# .NET 11 provisions the emsdk (`build.sh -os browser -s provision.emsdk`) into a tool cache,
-# $(WasmToolCacheDir)emscripten/<version>-<host rid>/ (eng/wasm/WasmToolCache.props). Resolve it with the runtime's own
-# eng/wasm/wasm-tool-cache.sh, so the cache root (DOTNET_WASM_TOOL_CACHE_DIR, else the main checkout's
-# .dotnet/wasm-tools), worktree anchoring and host RID (linux-x64, osx-arm64, ...) are exactly the build's; it only
-# reports an entry whose .complete sentinel exists. .NET 10 kept the emsdk in src/mono/browser/emsdk.
 wasm_tool_cache_emsdk() {
   local root="$1"
   [[ -f "$root/eng/wasm/wasm-tool-cache.sh" ]] || return 1
@@ -49,15 +44,8 @@ fi
 
 EMSDK_SRC="$(cd "$EMSDK_SRC" && pwd)"
 
-# Patch and rebuild a COPY. The source is the toolchain the runtime itself builds with (and, in .NET 11, a
-# cache shared by every worktree of the checkout); patching it in place would make the next runtime build use a
-# patched emscripten without anyone deciding to.
-# On disk, beside the output (or FREEZE_TMPDIR): the copy holds a whole LLVM toolchain, and /tmp is often a RAM-backed
-# tmpfs that other work (perf maps, browser profiles) also fills.
 STAGE_PARENT="${FREEZE_TMPDIR:-$(dirname "$OUTPUT_ZIP")}"
 mkdir -p "$STAGE_PARENT"
-# Absolute: the staged paths become EM_CONFIG / EM_CACHE, which embuilder rejects when relative (e.g. the output is
-# ./emsdk-frozen.zip, so the parent is ".").
 STAGE_PARENT="$(cd "$STAGE_PARENT" && pwd)"
 STAGE_ROOT="$(mktemp -d -p "$STAGE_PARENT" freeze-emsdk-XXXXXX)"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
@@ -120,14 +108,8 @@ apply_patch "${SCRIPT_DIR}/emsdk.11.patch"
 apply_patch "${SCRIPT_DIR}/emsdk.12.patch"
 apply_patch "${SCRIPT_DIR}/emsdk.13.patch"
 
-# Rebuild after patching so the archives contain patched code as well as patched sources. The list is every archive
-# and crt object the provisioned cache already holds, read BEFORE embuilder runs: the cache's sanity.txt names the
-# toolchain path of the machine that built it, so embuilder starts by clearing the whole cache (R502), and anything not
-# on the list would then be missing from the frozen cache. Reading it from the cache also keeps the names right across
-# emscripten versions (6.x names variants -wasmexcept / -legacyexcept / -wasmsjlj; 3.1.56's list did not carry over).
 EMSDK_CACHE="$EMSDK_SRC/emscripten/cache"
 EMSDK_SYSROOT_LIB="$EMSDK_CACHE/sysroot/lib/wasm32-emscripten"
-# macOS ships Bash 3.2, which does not have mapfile.
 EMBUILDER_LIBS=()
 while IFS= read -r lib; do
   EMBUILDER_LIBS+=("$lib")
@@ -137,10 +119,6 @@ if [[ ${#EMBUILDER_LIBS[@]} -lt 50 ]]; then
   exit 1
 fi
 echo "Rebuilding ${#EMBUILDER_LIBS[@]} cache entries via embuilder (cache=$EMSDK_CACHE)"
-# "sysroot" first reinstalls the headers, so the patched ones (emsdk.9's wasmfs.h, emsdk.12's new <sys/eventfd.h>,
-# which libc's eventfd.c includes) reach the cache even when embuilder does not start by clearing it.
-# EM_FROZEN_CACHE must be EMPTY to unfreeze: .NET's .emscripten computes FROZEN_CACHE = bool(os.getenv('EM_FROZEN_CACHE',
-# 'True')), so "0" is a non-empty string and reads as frozen.
 EM_CONFIG="$EMSDK_SRC/emscripten/.emscripten" \
   EM_CACHE="$EMSDK_CACHE" \
   EM_FROZEN_CACHE= \

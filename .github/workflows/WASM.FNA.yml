@@ -395,120 +395,6 @@ jobs:
           name: ${{ matrix.artifact }}
           path: Binaries/
 
-  freeze-emsdk-macos:
-    needs: resolve-runtime
-    runs-on: macos-26
-    name: Freeze emsdk (macOS ARM64)
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-      - name: Check out pinned runtime
-        uses: actions/checkout@v4
-        with:
-          repository: r58playz/dotnet-runtime
-          ref: ${{ needs.resolve-runtime.outputs.jit_sha }}
-          path: runtime
-      - name: Verify native ARM64 host
-        run: test "$(uname -m)" = arm64
-      - name: Provision matching .NET Emscripten SDK
-        shell: bash
-        run: |
-          cd runtime
-          ./build.sh -os browser -s provision.emsdk -c Release
-      - name: Verify native SDK tools
-        shell: bash
-        run: |
-          . runtime/eng/wasm/wasm-tool-cache.sh
-          SDK="$(wasm_tool_cache_dir emscripten runtime/src/mono/browser/emscripten-version.txt "$PWD/runtime")" \
-            || { echo "error: provisioned emsdk not found in the runtime's wasm tool cache" >&2; exit 1; }
-          echo "emsdk: $SDK"
-          # bin/clang is a wrapper script; the binary is bin/clang-<llvm major>.
-          for TOOL in "$SDK"/bin/clang-[0-9]* "$SDK/bin/wasm-ld" "$SDK/bin/wasm-opt" "$SDK/node/bin/node"; do
-            test "$(lipo -archs "$TOOL")" = arm64
-            otool -L "$TOOL"
-          done
-          source "$SDK/emsdk_env.sh"
-          "$SDK/emscripten/emcc" --version
-          "$SDK/node/bin/node" --version
-      - name: Apply patches and freeze SDK/cache
-        run: ./freeze-emsdk.sh ./runtime ./emsdk-osx-arm64.zip
-      - name: Test frozen SDK after relocation (ST/MT)
-        shell: bash
-        run: |
-          unzip -q emsdk-osx-arm64.zip -d sdk-smoke
-          SDK="$PWD/sdk-smoke/emsdk"
-          source "$SDK/emsdk_env.sh"
-          cat > sdk-smoke/smoke.c <<'C'
-          #include <stdio.h>
-          int main(void) { puts("emsdk smoke ok"); return 0; }
-          C
-          for MODE in st mt; do
-            FLAGS=()
-            if [[ "$MODE" == mt ]]; then
-              FLAGS+=(-pthread -sPROXY_TO_PTHREAD=1 -sEXIT_RUNTIME=1)
-            fi
-            "$SDK/emscripten/emcc" sdk-smoke/smoke.c "${FLAGS[@]}" \
-              -sENVIRONMENT=node,worker -sSINGLE_FILE=1 -o "sdk-smoke/smoke-$MODE.js"
-            "$SDK/node/bin/node" "sdk-smoke/smoke-$MODE.js"
-          done
-      - name: Archive macOS emsdk
-        uses: actions/upload-artifact@v4
-        with:
-          name: WASM-emsdk-osx-arm64
-          path: emsdk-osx-arm64.zip
-          if-no-files-found: error
-
-  build-dotnet-cross-macos:
-    needs: resolve-runtime
-    runs-on: macos-26
-    name: Build patched cross compilers (macOS ARM64, ST/MT/JIT MT)
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-      - name: Check out pinned runtime
-        uses: actions/checkout@v4
-        with:
-          repository: r58playz/dotnet-runtime
-          ref: ${{ needs.resolve-runtime.outputs.runtime_sha }}
-          path: runtime-st
-      - name: Check out pinned runtime
-        uses: actions/checkout@v4
-        with:
-          repository: r58playz/dotnet-runtime
-          ref: ${{ needs.resolve-runtime.outputs.runtime_sha }}
-          path: runtime-mt
-      - name: Check out pinned runtime
-        uses: actions/checkout@v4
-        with:
-          repository: r58playz/dotnet-runtime
-          ref: ${{ needs.resolve-runtime.outputs.jit_sha }}
-          path: runtime-jit-mt
-      - name: Verify build prerequisites
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          xcode-select -p
-          cmake --version
-          ninja --version
-      - name: Validate archive assembly and dylib relocation
-        run: python3 -m unittest discover -p 'test_cross_artifacts.py' -v
-      - name: Build three isolated compiler configurations sequentially
-        shell: bash
-        run: |
-          # Bootstrap once, then reuse the SDK for the other two checkouts.
-          export DOTNET_INSTALL_DIR="$PWD/runtime-st/.dotnet"
-          ./build-macos-cross.sh ./runtime-st false ./cross-compilers/st
-          ./build-macos-cross.sh ./runtime-mt true ./cross-compilers/mt
-          ./build-macos-cross.sh ./runtime-jit-mt true ./cross-compilers/jit-mt
-      - name: Preserve compiler executable permissions in tar
-        run: tar -czf dotnet-cross-osx-arm64.tar.gz -C cross-compilers st mt jit-mt
-      - name: Archive macOS cross compilers
-        uses: actions/upload-artifact@v4
-        with:
-          name: WASM-dotnet-cross-osx-arm64
-          path: dotnet-cross-osx-arm64.tar.gz
-          if-no-files-found: error
-
   build-dotnet-cross-linux-arm64:
     needs: resolve-runtime
     runs-on: ubuntu-24.04-arm
@@ -566,7 +452,7 @@ jobs:
 
   release:
     runs-on: ubuntu-latest
-    needs: [build, build-dotnet, build-dotnet-jit, freeze-emsdk, freeze-emsdk-macos, build-dotnet-cross-macos, build-dotnet-cross-linux-arm64]
+    needs: [build, build-dotnet, build-dotnet-jit, freeze-emsdk, build-dotnet-cross-linux-arm64]
     name: Create Release
     steps:
       - name: Check out assembly scripts
@@ -583,11 +469,11 @@ jobs:
           find artifacts/ -type f | while read file; do
             cp "$file" release_assets/
           done
-      - name: Assemble complete macOS and Linux ARM64 runtime ZIPs from Linux payloads
+      - name: Assemble complete Linux ARM64 runtime ZIPs from Linux payloads
         shell: bash
         run: |
           python3 -m unittest discover -p 'test_cross_artifacts.py' -v
-          for RID in osx-arm64 linux-arm64; do
+          for RID in linux-arm64; do
             mkdir -p "cross-compilers/$RID"
             tar -xzf "artifacts/WASM-dotnet-cross-$RID/dotnet-cross-$RID.tar.gz" -C "cross-compilers/$RID"
             python3 ./assemble-cross-dotnet.py artifacts "cross-compilers/$RID" release_assets --host-rid "$RID"
