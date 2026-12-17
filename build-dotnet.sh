@@ -64,6 +64,13 @@ if [[ ! -x "$CROSS_OUT/mono-aot-cross" ]]; then
   echo "error: mono-aot-cross not built at: $CROSS_OUT/mono-aot-cross" >&2
   exit 1
 fi
+# Browser AOT runs --aot=llvmonly. Mono's CMake drops LLVM with only a warning (e.g. under clang < 21 on .NET 11).
+VERSION_INFO="$("$CROSS_OUT/mono-aot-cross" --version)"
+echo "$VERSION_INFO"
+if ! grep -qE '^[[:space:]]*LLVM:[[:space:]]+yes\(' <<<"$VERSION_INFO"; then
+  echo "error: mono-aot-cross was built without LLVM support" >&2
+  exit 1
+fi
 # .NET 10 writes TFM folders (net10.0/net472); .NET 11 uses net/netframework.
 # Keep the checkout's layout and require a .NET task, even if only the
 # optional .NET Framework task was built.

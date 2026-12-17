@@ -9,8 +9,6 @@ env:
   OPENSSL_VERSION: openssl-3.4
   DOTNET_RUNTIME_VERSION: wasm-10.0.3
   DOTNET_RUNTIME_JIT_VERSION: wasm-jit-11.0.0
-  # .NET 11 links with its own emscripten 6.0.3 build (6ea9c28c38cd); upstream 6.0.3 is the nearest emsdk release for
-  # the native jobs. The runtime and the freeze use the one .NET provisions.
   EMSDK_VERSION: 6.0.3
   ZLIB_VERSION: v1.3.1
   LIBJPEG_TURBO_VERSION: 3.0.3
@@ -317,7 +315,7 @@ jobs:
             elf_machine: X86-64
             zip: emsdk.zip
             artifact: WASM-emsdk
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-26.04-arm
             arch: aarch64
             elf_machine: AArch64
             zip: emsdk-linux-arm64.zip
@@ -397,7 +395,9 @@ jobs:
 
   build-dotnet-cross-linux-arm64:
     needs: resolve-runtime
-    runs-on: ubuntu-24.04-arm
+    # 26.04, like ubuntu-latest: its image ships clang 22. .NET 11's mono CMake drops LLVM support, with only a
+    # warning, under clang < 21 (24.04-arm has 18), and browser AOT is --aot=llvmonly.
+    runs-on: ubuntu-26.04-arm
     name: Build patched cross compilers (Linux ARM64, ST/MT/JIT MT)
     steps:
       - name: Check out source
@@ -430,7 +430,10 @@ jobs:
           test "$(uname -m)" = aarch64
           cmake --version
           ninja --version
-          clang --version
+          # eng/common/native/init-compiler.sh builds with the newest clang-N on PATH; mono needs 21+ for LLVM.
+          NEWEST="$(ls /usr/bin | sed -n 's/^clang-\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)"
+          "clang-$NEWEST" --version
+          test "$NEWEST" -ge 21
       - name: Validate archive assembly
         run: python3 -m unittest discover -p 'test_cross_artifacts.py' -v
       - name: Build three isolated compiler configurations sequentially

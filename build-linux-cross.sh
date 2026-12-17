@@ -82,6 +82,15 @@ for lib in $NEEDED_CXX; do
   fi
 done
 
+# Browser AOT runs --aot=llvmonly. Mono's CMake drops LLVM with only a warning (e.g. under clang < 21 on .NET 11),
+# which would otherwise surface as "--llvm not enabled in this runtime" in every consumer's publish.
+VERSION_INFO="$(env -u LD_LIBRARY_PATH "$BUNDLE/mono-aot-cross" --version)"
+echo "$VERSION_INFO"
+if ! grep -qE '^[[:space:]]*LLVM:[[:space:]]+yes\(' <<<"$VERSION_INFO"; then
+  echo "error: mono-aot-cross was built without LLVM support" >&2
+  exit 1
+fi
+
 python3 - "$RUNTIME_ROOT" "$THREADS" "$BUNDLE/build.json" <<'PY'
 import json
 from pathlib import Path
